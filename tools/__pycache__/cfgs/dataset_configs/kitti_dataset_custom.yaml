@@ -1,0 +1,104 @@
+###############################################################################
+# KITTI数据集配置 - 支持13D点云（简化版）
+###############################################################################
+
+DATASET: 'KittiDatasetCustom'
+
+# 🔥 使用绝对路径（重要！）
+DATA_PATH: '/home/dell/data/xzh/fang/MPCF/MPCF--3d_object_detection-main/data/kitti_pseudo'
+
+# ========== 13D点云配置 ==========
+USE_13D_POINTS: True
+POINT_FEATURE_DIM: 13
+
+# KNN配对参数
+KNN_MATCHING:
+    ENABLED: True
+    RADIUS: 0.2
+
+# ========== 图像配置 ==========
+USE_IMAGES: True
+IMAGE_SIZE: [375, 1242]
+FOV_POINTS_ONLY: True
+
+# ========== 伪点云配置 ==========
+USE_PSEUDO_LABEL: True
+PSEUDO_LABEL_DIR: 'depth_pseudo_rgbseguv_twise'
+
+# ========== 点云范围 ==========
+POINT_CLOUD_RANGE: [0, -40, -3, 70.4, 40, 1]
+
+# ========== 数据划分 ==========
+DATA_SPLIT: {
+    'train': train,
+    'test': val
+}
+
+# ========== Info文件路径 ==========
+INFO_PATH: {
+    'train': [kitti_infos_train.pkl],
+    'test': [kitti_infos_val.pkl],
+}
+
+# ========== 点特征编码（简化版）==========
+POINT_FEATURE_ENCODING: {
+    # 🔥 使用标准编码，不要用DualAbsoluteCoordinatesEncoding
+    encoding_type: absolute_coordinates_encoding,
+    used_feature_list: ['x', 'y', 'z', 'intensity'],
+    src_feature_list: ['x', 'y', 'z', 'intensity'],
+}
+
+# ========== 数据处理流程 ==========
+DATA_PROCESSOR:
+    - NAME: mask_points_and_boxes_outside_range
+      REMOVE_OUTSIDE_BOXES: True
+    
+    - NAME: shuffle_points
+      SHUFFLE_ENABLED:
+          train: True
+          test: False
+    
+    - NAME: transform_points_to_voxels
+      VOXEL_SIZE: [0.05, 0.05, 0.1]
+      MAX_POINTS_PER_VOXEL: 5
+      MAX_NUMBER_OF_VOXELS:
+          train: 16000
+          test: 40000
+    
+    - NAME: voxel_denoiser
+      ENABLED: True
+      SILENT: True
+      USE_SOR: True
+      SOR_NEIGHBORS: 20
+      SOR_STD_RATIO: 2.0
+      USE_ROR: True
+      ROR_MIN_NEIGHBORS: 2
+      USE_CROSS_DOMAIN_FILTER: True
+      DEPTH_CONSISTENCY_THRESH: 0.6
+
+# ========== 数据增强 ==========
+DATA_AUGMENTOR:
+    DISABLE_AUG_LIST: ['placeholder']
+    AUG_CONFIG_LIST:
+        - NAME: gt_sampling
+          USE_ROAD_PLANE: False
+          DB_INFO_PATH:
+              - kitti_dbinfos_train_custom_seguv.pkl
+          PREPARE: {
+              filter_by_min_points: ['Car:5', 'Pedestrian:5', 'Cyclist:5'],
+              filter_by_difficulty: [-1],
+          }
+          SAMPLE_GROUPS: ['Car:15', 'Pedestrian:10', 'Cyclist:10']
+          NUM_POINT_FEATURES: 4
+          DATABASE_WITH_FAKELIDAR: False
+          REMOVE_EXTRA_WIDTH: [0.0, 0.0, 0.0]
+          LIMIT_WHOLE_SCENE: False
+        
+        - NAME: random_world_flip
+          ALONG_AXIS_LIST: ['x']
+        
+        - NAME: random_world_rotation
+          WORLD_ROT_ANGLE: [-0.78539816, 0.78539816]
+        
+        - NAME: random_world_scaling
+          WORLD_SCALE_RANGE: [0.95, 1.05]

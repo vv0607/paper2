@@ -1,0 +1,12 @@
+Metadata-Version: 2.1
+Name: MPCF
+Version: 0.1.0+0
+Summary: This code is built on SFD and OpenPCDet
+License: Apache License 2.0
+License-File: LICENSE
+Requires-Dist: numpy
+Requires-Dist: torch>=1.1
+Requires-Dist: numba
+Requires-Dist: tensorboardX
+Requires-Dist: easydict
+Requires-Dist: pyyaml

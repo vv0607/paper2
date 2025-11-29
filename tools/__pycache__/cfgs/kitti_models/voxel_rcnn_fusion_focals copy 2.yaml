@@ -1,0 +1,257 @@
+# 🔥 改进版配置 - 充分利用现有的ResNet50
+# 只需修改BACKBONE_3D配置，无需改代码！
+
+CLASS_NAMES: ['Car', 'Pedestrian', 'Cyclist']
+
+DATA_CONFIG:
+    _BASE_CONFIG_: /home/dell/data/xzh/fang/MPCF/MPCF--3d_object_detection-main/tools/cfgs/dataset_configs/kitti_dataset_custom.yaml
+    
+    DATA_PATH: '/home/dell/data/xzh/fang/MPCF/MPCF--3d_object_detection-main/data/kitti_pseudo'
+    POINT_CLOUD_RANGE: [0, -40, -3, 70.4, 40, 1]
+    
+    USE_PSEUDO_LABEL: True
+    PSEUDO_LABEL_DIR: 'depth_pseudo_rgbseguv_twise'
+    CREATE_GT_DATABASE: True
+    MERGE_PSEUDO_POINTS: True
+    MERGE_MODE: 'concat'
+    PSEUDO_POINT_FEATURES: 7
+    
+    USE_IMAGES: True
+    IMAGE_SIZE: [384, 1280]
+
+MODEL:
+    NAME: VoxelRCNNFusion
+    
+    USE_IMAGE_BRANCH: True
+    USE_FUSION: True
+    
+    # ⭐ 修正后的融合权重
+    FUSION_CONFIG:
+        IN_CHANNELS_3D: 64
+        IN_CHANNELS_2D: 256  # 改为256，匹配ResNet输出
+        OUT_CHANNELS: 64
+        MID_CHANNELS: 128
+        FUSION_STAGES: ['x_conv3', 'x_conv4']
+        
+        USE_CLASS_AWARE_FUSION: True
+        
+        # ✅ 修正后的融合权重 (加起来=1.0)
+        CLASS_FUSION_WEIGHTS: {
+            'Car': [0.80, 0.20],
+            'Pedestrian': [0.98, 0.02],
+            'Cyclist': [0.65, 0.35]
+        }
+        
+        DEFAULT_FUSION_WEIGHT: [0.80, 0.20]
+        
+    VFE:
+        NAME: MeanVFE
+        NUM_POINT_FEATURES: 7
+        
+    BACKBONE_3D:
+        NAME: VoxelBackBone8xFocal
+        
+        # 🔥🔥 核心改进：充分利用ResNet50
+        USE_IMG: True  # 确保开启图像
+        FUSE_SUM: False
+        # 🔥 改进1: 提取多层特征（不只是layer1）
+        IMG_PRETRAIN: "checkpoints/deeplabv3_resnet50_coco-cd0a2569.pth"
+        
+        # 🔥 改进2: 使用更多stage
+        USE_STAGES: [1, 2, 3]  # 使用所有3个stage
+        
+        # FocalSparseConv配置
+        TOPK: True
+        THRESHOLD: 0.5
+        KERNEL_SIZE: 3
+        MASK_MULTI: False
+        SKIP_MASK_KERNEL: False
+        SKIP_MASK_KERNEL_IMG: False
+        ENLARGE_VOXEL_CHANNELS: -1
+        
+    MAP_TO_BEV:
+        NAME: HeightCompression
+        NUM_BEV_FEATURES: 128
+        
+    BACKBONE_2D:
+        NAME: BaseBEVBackbone
+        LAYER_NUMS: [5, 5]
+        LAYER_STRIDES: [1, 2]
+        NUM_FILTERS: [128, 256]
+        UPSAMPLE_STRIDES: [1, 2]
+        NUM_UPSAMPLE_FILTERS: [256, 256]
+        
+    DENSE_HEAD:
+        NAME: AnchorHeadSingle
+        CLASS_AGNOSTIC: False
+        
+        USE_DIRECTION_CLASSIFIER: True
+        DIR_OFFSET: 0.78539
+        DIR_LIMIT_OFFSET: 0.0
+        NUM_DIR_BINS: 2
+        
+        ANCHOR_GENERATOR_CONFIG: [
+            {
+                'class_name': 'Car',
+                'anchor_sizes': [[3.9, 1.6, 1.56]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-1.78],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.6,
+                'unmatched_threshold': 0.45
+            },
+            {
+                'class_name': 'Pedestrian',
+                'anchor_sizes': [[0.8, 0.6, 1.73]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-0.6],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.5,
+                'unmatched_threshold': 0.35
+            },
+            {
+                'class_name': 'Cyclist',
+                'anchor_sizes': [
+                    [1.76, 0.6, 1.73],
+                    [1.73, 0.60, 1.76]
+                ],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-0.6],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.5,
+                'unmatched_threshold': 0.35
+            }
+        ]
+        
+        TARGET_ASSIGNER_CONFIG:
+            NAME: AxisAlignedTargetAssigner
+            POS_FRACTION: -1.0
+            SAMPLE_SIZE: 512
+            NORM_BY_NUM_EXAMPLES: False
+            MATCH_HEIGHT: False
+            BOX_CODER: ResidualCoder
+            
+        LOSS_CONFIG:
+            LOSS_WEIGHTS: {
+                'cls_weight': 1.0,
+                'loc_weight': 2.0,
+                'dir_weight': 0.2,
+                'code_weights': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            }
+            
+    ROI_HEAD:
+        NAME: VoxelRCNNHead
+        CLASS_AGNOSTIC: True
+        
+        SHARED_FC: [256, 256]
+        CLS_FC: [256, 256]
+        REG_FC: [256, 256]
+        DP_RATIO: 0.3
+        
+        NMS_CONFIG:
+            TRAIN:
+                NMS_TYPE: nms_gpu
+                MULTI_CLASSES_NMS: False
+                NMS_PRE_MAXSIZE: 9000
+                NMS_POST_MAXSIZE: 512
+                NMS_THRESH: 0.8
+            TEST:
+                NMS_TYPE: nms_gpu
+                MULTI_CLASSES_NMS: False
+                NMS_PRE_MAXSIZE: 1024
+                NMS_POST_MAXSIZE: 100
+                NMS_THRESH: 0.7
+                SCORE_THRESH: 0.1
+                
+        ROI_GRID_POOL:
+            FEATURES_SOURCE: ['x_conv2', 'x_conv3', 'x_conv4']
+            PRE_MLP: True
+            GRID_SIZE: 6
+            
+            POOL_LAYERS:
+                x_conv2:
+                    MLPS: [[32, 32], [32, 32]]
+                    QUERY_RANGES: [[2, 2, 2], [4, 4, 4]]
+                    POOL_RADIUS: [0.4, 0.8]
+                    NSAMPLE: [16, 16]
+                    POOL_METHOD: max_pool
+                    
+                x_conv3:
+                    MLPS: [[32, 32], [32, 32]]
+                    QUERY_RANGES: [[2, 2, 2], [4, 4, 4]]
+                    POOL_RADIUS: [0.8, 1.6]
+                    NSAMPLE: [16, 16]
+                    POOL_METHOD: max_pool
+                    
+                x_conv4:
+                    DOWNSAMPLE_TIMES: 8
+                    MLPS: [[32, 32], [32, 32]]
+                    QUERY_RANGES: [[2, 2, 2], [4, 4, 4]]
+                    POOL_RADIUS: [1.6, 3.2]
+                    NSAMPLE: [16, 16]
+                    POOL_METHOD: max_pool
+                    
+        TARGET_CONFIG:
+            BOX_CODER: ResidualCoder
+            ROI_PER_IMAGE: 128
+            FG_RATIO: 0.5
+            
+            SAMPLE_ROI_BY_EACH_CLASS: True
+            CLS_SCORE_TYPE: roi_iou
+            
+            CLS_FG_THRESH: 0.75
+            CLS_BG_THRESH: 0.25
+            CLS_BG_THRESH_LO: 0.1
+            HARD_BG_RATIO: 0.8
+            
+            REG_FG_THRESH: 0.55
+            
+        LOSS_CONFIG:
+            CLS_LOSS: BinaryCrossEntropy
+            REG_LOSS: smooth-l1
+            CORNER_LOSS_REGULARIZATION: True
+            LOSS_WEIGHTS: {
+                'rcnn_cls_weight': 1.0,
+                'rcnn_reg_weight': 1.0,
+                'rcnn_corner_weight': 1.0,
+                'code_weights': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            }
+            
+    POST_PROCESSING:
+        RECALL_THRESH_LIST: [0.3, 0.5, 0.7]
+        SCORE_THRESH: 0.1
+        OUTPUT_RAW_SCORE: False
+        
+        EVAL_METRIC: kitti
+        
+        NMS_CONFIG:
+            MULTI_CLASSES_NMS: False
+            NMS_TYPE: nms_gpu
+            NMS_THRESH: 0.01
+            NMS_PRE_MAXSIZE: 4096
+            NMS_POST_MAXSIZE: 500
+
+# 🔥 优化后的训练策略
+OPTIMIZATION:
+    BATCH_SIZE_PER_GPU: 2
+    NUM_EPOCHS: 120
+    
+    OPTIMIZER: adam_onecycle
+    LR: 0.001  # 🔥 降低学习率防止过拟合
+    WEIGHT_DECAY: 0.01
+    MOMENTUM: 0.9
+    
+    MOMS: [0.95, 0.85]
+    PCT_START: 0.4
+    DIV_FACTOR: 10
+    DECAY_STEP_LIST: [100, 110]
+    LR_DECAY: 0.1
+    LR_CLIP: 0.0000001
+    
+    LR_WARMUP: True
+    WARMUP_EPOCH: 5
+    
+    GRAD_NORM_CLIP: 10

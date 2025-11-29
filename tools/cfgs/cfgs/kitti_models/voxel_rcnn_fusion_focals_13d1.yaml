@@ -1,0 +1,370 @@
+CLASS_NAMES: ['Car', 'Pedestrian', 'Cyclist']
+
+DATA_CONFIG:
+    _BASE_CONFIG_: /home/dell/data/xzh/fang/MPCF/MPCF--3d_object_detection-main/tools/cfgs/dataset_configs/kitti_dataset_custom.yaml
+
+    # ✅ 完全禁用编码器
+    POINT_FEATURE_ENCODING: {
+        encoding_type: absolute_coordinates_encoding,
+        used_feature_list: ['x', 'y', 'z', 'intensity'],
+        src_feature_list: ['x', 'y', 'z', 'intensity'],
+    }
+    
+    DATA_PATH: '/home/dell/data/xzh/fang/MPCF/MPCF--3d_object_detection-main/data/kitti_pseudo'
+    # ========== 13D点云配置 ==========
+    USE_13D_POINTS: True
+    POINT_FEATURE_DIM: 13  # [x,y,z,r,g,b,depth,u,v,xl,yl,zl,I]
+    
+    # 🔥 新增：限制CPFE处理的点数
+    CPFE_MAX_POINTS: 8192  # 限制为8k个点，大幅降低显存
+    
+    # KNN配对参数
+    KNN_MATCHING:
+        ENABLED: True
+        RADIUS: 0.2  # 20cm搜索半径
+    
+    # 图像配置
+    USE_IMAGES: False
+    IMAGE_SIZE: [375, 1242]
+    
+    # 伪点云配置
+    USE_PSEUDO_LABEL: True
+    PSEUDO_LABEL_DIR: 'depth_pseudo_rgbseguv_twise'
+    
+    # 点云范围
+    POINT_CLOUD_RANGE: [0, -40, -3, 70.4, 40, 1]
+    
+    # 数据处理流程
+    DATA_PROCESSOR:
+        # 1. 范围过滤
+        - NAME: mask_points_and_boxes_outside_range_custom
+          REMOVE_OUTSIDE_BOXES: True
+        
+        # 2. 打乱点云
+        - NAME: shuffle_points_custom
+          SHUFFLE_ENABLED:
+              train: True
+              test: False
+        
+        # 3. 体素化 - 🔥 减少体素数量
+        - NAME: transform_points_to_voxels_valid
+          VOXEL_SIZE: [0.08, 0.08, 0.15]  # 增大体素尺寸 (原8cm->现在8cm)
+          MAX_POINTS_PER_VOXEL: 5
+          MAX_NUMBER_OF_VOXELS:
+              train: 40000  # 🔥 从16000降到10000
+              test: 60000   # 🔥 从40000降到30000
+        
+        # 4. 🆕 体素去噪
+        - NAME: voxel_denoiser
+          ENABLED: True
+          SILENT: True  # 不打印调试信息
+          
+          # SOR滤波（统计离群点移除）
+          USE_SOR: True
+          SOR_NEIGHBORS: 20  # 🔥 从20降到15
+          SOR_STD_RATIO: 2.0
+          
+          # ROR滤波（半径离群点移除）
+          USE_ROR: True
+          ROR_MIN_NEIGHBORS: 2
+          
+          # 跨域一致性滤波
+          USE_CROSS_DOMAIN_FILTER: True
+          DEPTH_CONSISTENCY_THRESH: 0.6  # 米
+    
+    # 数据增强 - 🔥 优化小目标采样
+    DATA_AUGMENTOR:
+        DISABLE_AUG_LIST: ['placeholder']
+        AUG_CONFIG_LIST:
+            # GT采样
+            - NAME: gt_sampling
+              USE_ROAD_PLANE: False
+              DB_INFO_PATH:
+                  - kitti_dbinfos_train_custom_seguv.pkl
+              PREPARE: {
+                  # 🔥 关键修复：小目标不过滤（0个点也保留）
+                  filter_by_min_points: ['Car:5', 'Pedestrian:0', 'Cyclist:0'],
+                  filter_by_difficulty: [-1],
+              }
+              # 🔥 修改：增加小目标采样数量
+              SAMPLE_GROUPS: ['Car:15', 'Pedestrian:15', 'Cyclist:15']
+              NUM_POINT_FEATURES: 4
+              DATABASE_WITH_FAKELIDAR: False
+              REMOVE_EXTRA_WIDTH: [0.0, 0.0, 0.0]
+              LIMIT_WHOLE_SCENE: False
+            
+            # 随机世界旋转
+            - NAME: random_world_flip
+              ALONG_AXIS_LIST: ['x']
+            
+            - NAME: random_world_rotation
+              WORLD_ROT_ANGLE: [-0.78539816, 0.78539816]
+            
+            - NAME: random_world_scaling
+              WORLD_SCALE_RANGE: [0.95, 1.05]
+
+MODEL:
+    NAME: VoxelRCNNFusion  # 使用修改后的检测器
+    
+    # ========== 13D和CPFE+VNN配置 ==========
+    USE_13D_POINTS: True
+    USE_CPFE_VNN: True
+    USE_FEATURE_FITTING: True
+    
+    # 🔥 CPFE+VNN模块配置 - 显存优化版
+    CPFE_VNN_CONFIG:
+        CPFE_CONFIG:
+            IN_CHANNELS: 8  # [rgb(3) + intensity(1) + xyz_lidar(3) + depth(1)]
+            LAYER_CHANNELS: [32, 64]  # 🔥 从[32,64,128]减到[32,64]，去掉最后一层
+            K_NEIGHBORS: 12  # 🔥 从16降到12
+        
+        VNN_CONFIG:
+            SCALAR_CHANNELS: 64  # 🔥 从128降到64（匹配CPFE输出）
+            VECTOR_CHANNELS: [32, 64]  # 🔥 从[32,64,128]减到[32,64]
+    
+    # 🔥 特征拟合损失配置 - 简化版
+    FEATURE_FITTING_CONFIG:
+        LOSS_CONFIG:
+            USE_REGRESSION: True
+            REGRESSION_WEIGHT: 1.0
+            
+            USE_CONTRASTIVE: True  # 🔥 暂时禁用对比损失
+            CONTRASTIVE_WEIGHT: 0.0
+            TEMPERATURE: 0.07
+            
+            USE_DISTRIBUTION: False  # 🔥 暂时禁用分布损失
+            DISTRIBUTION_WEIGHT: 0.0
+    
+    FITTING_LOSS_WEIGHT: 0.3  # 🔥 从0.5降到0.3
+    
+    # ========== 图像分支和融合配置 ==========
+    USE_IMAGE_BRANCH: False
+    USE_FUSION: True
+    
+    # 图像骨干网络（带CBAM）
+    IMAGE_BACKBONE:
+        IN_CHANNELS: 3
+        BASE_CHANNELS: 64
+        NUM_STAGES: 4
+        OUT_CHANNELS: 256
+        USE_CBAM: True
+        CBAM_REDUCTION: 16
+        IMG_PRETRAIN: "checkpoints/deeplabv3_resnet50_coco-cd0a2569.pth"
+        USE_STAGES: [1, 2, 3]
+    
+    # LI-Fusion配置
+    FUSION_CONFIG:
+        IN_CHANNELS_3D: 64
+        IN_CHANNELS_2D: 256
+        OUT_CHANNELS: 64
+        MID_CHANNELS: 128
+        FUSION_STAGES: ['x_conv3']  # 在backbone的x_conv3阶段融合
+    
+    # ========== 3D骨干网络（FocalConv） ==========
+    VFE:
+        NAME: MeanVFE
+    
+    BACKBONE_3D:
+        NAME: VoxelBackBone8xFocal
+        INPUT_CHANNELS: 7  # ✅ 改为7维（xyz + rgb + intensity）
+        # 添加这些配置
+        USE_IMG: False
+        TOPK: True
+        THRESHOLD: 0.5
+        KERNEL_SIZE: 3
+        MASK_MULTI: False
+        SKIP_MASK_KERNEL: False
+        SKIP_MASK_KERNEL_IMG: False
+        ENLARGE_VOXEL_CHANNELS: -1
+        IMG_PRETRAIN: "checkpoints/deeplabv3_resnet50_coco-cd0a2569.pth"
+        USE_STAGES: [1, 2, 3]
+        GRID_SIZE: [1408, 1600, 41]
+        
+    MAP_TO_BEV:
+        NAME: HeightCompression
+        NUM_BEV_FEATURES: 128
+    
+    BACKBONE_2D:
+        NAME: BaseBEVBackbone
+        LAYER_NUMS: [5, 5]
+        LAYER_STRIDES: [1, 2]
+        NUM_FILTERS: [128, 256]
+        UPSAMPLE_STRIDES: [1, 2]
+        NUM_UPSAMPLE_FILTERS: [256, 256]
+    
+    # ========== 密集检测头 ==========
+    DENSE_HEAD:
+        NAME: AnchorHeadSingle
+        CLASS_AGNOSTIC: False
+        
+        USE_DIRECTION_CLASSIFIER: True
+        DIR_OFFSET: 0.78539
+        DIR_LIMIT_OFFSET: 0.0
+        NUM_DIR_BINS: 2
+        
+        ANCHOR_GENERATOR_CONFIG: [
+            {
+                'class_name': 'Car',
+                'anchor_sizes': [[3.9, 1.6, 1.56]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-1.78],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.6,
+                'unmatched_threshold': 0.45
+            },
+            {
+                'class_name': 'Pedestrian',
+                'anchor_sizes': [[0.8, 0.6, 1.73]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-0.6],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.5,
+                'unmatched_threshold': 0.35
+            },
+            {
+                'class_name': 'Cyclist',
+                'anchor_sizes': [[1.76, 0.6, 1.73]],
+                'anchor_rotations': [0, 1.57],
+                'anchor_bottom_heights': [-0.6],
+                'align_center': False,
+                'feature_map_stride': 8,
+                'matched_threshold': 0.5,
+                'unmatched_threshold': 0.35
+            }
+        ]
+        
+        TARGET_ASSIGNER_CONFIG:
+            NAME: AxisAlignedTargetAssigner
+            POS_FRACTION: -1.0
+            SAMPLE_SIZE: 512
+            NORM_BY_NUM_EXAMPLES: False
+            MATCH_HEIGHT: False
+            BOX_CODER: ResidualCoder
+        
+        # 🔥 修改：添加类别损失权重
+        LOSS_CONFIG:
+            LOSS_WEIGHTS: {
+                'cls_weight': 1.0,
+                'loc_weight': 2.0,
+                'dir_weight': 0.2,
+                'code_weights': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            }
+            # 🔥 新增：为小目标增加权重
+            CLASS_WEIGHTS: [1.0, 3.0, 3.0]  # [Car, Pedestrian, Cyclist]
+    
+    # ========== ROI检测头 - 🔥 优化显存 ==========
+    ROI_HEAD:
+        NAME: VoxelRCNNHead
+        CLASS_AGNOSTIC: True
+        
+        ROI_GRID_POOL:
+            GRID_SIZE: 6
+            FEATURES_SOURCE: ['x_conv3', 'x_conv4']
+            
+            POOL_LAYERS:
+                x_conv3:
+                    MLPS: [[64, 64]]
+                    QUERY_RANGES: [[4, 4, 4]]
+                    POOL_RADIUS: [0.8]
+                    NSAMPLE: [16]  # 🔥 从16降到12
+                    POOL_METHOD: max_pool
+                x_conv4:
+                    MLPS: [[64, 64]]
+                    QUERY_RANGES: [[4, 4, 4]]
+                    POOL_RADIUS: [1.6]
+                    NSAMPLE: [16]  # 🔥 从16降到12
+                    POOL_METHOD: max_pool
+        
+        SHARED_FC: [256, 256]
+        CLS_FC: [256, 256]
+        REG_FC: [256, 256]
+        DP_RATIO: 0.3
+        
+        NMS_CONFIG:
+            TRAIN:
+                NMS_TYPE: nms_gpu
+                MULTI_CLASSES_NMS: False
+                NMS_PRE_MAXSIZE: 9000  # 🔥 从9000降到4096
+                NMS_POST_MAXSIZE: 512  # 🔥 从512降到256
+                NMS_THRESH: 0.8
+            TEST:
+                NMS_TYPE: nms_gpu
+                MULTI_CLASSES_NMS: False
+                NMS_PRE_MAXSIZE: 1024
+                NMS_POST_MAXSIZE: 100
+                NMS_THRESH: 0.7
+        
+        TARGET_CONFIG:
+            BOX_CODER: ResidualCoder
+            ROI_PER_IMAGE: 128  # 🔥 从128降到96
+            FG_RATIO: 0.5
+            SAMPLE_ROI_BY_EACH_CLASS: True
+            CLS_SCORE_TYPE: roi_iou
+            CLS_FG_THRESH: 0.75
+            CLS_BG_THRESH: 0.25
+            CLS_BG_THRESH_LO: 0.1
+            HARD_BG_RATIO: 0.8
+            REG_FG_THRESH: 0.55
+        
+        # 🔥 修改：添加类别损失权重
+        LOSS_CONFIG:
+            CLS_LOSS: BinaryCrossEntropy
+            REG_LOSS: smooth-l1
+            CORNER_LOSS_REGULARIZATION: True
+            LOSS_WEIGHTS: {
+                'rcnn_cls_weight': 1.0,
+                'rcnn_reg_weight': 1.0,
+                'rcnn_corner_weight': 1.0,
+                'code_weights': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+            }
+            # 🔥 新增：为小目标增加权重
+            CLASS_WEIGHTS: [1.0, 2.5, 2.5]  # [Car, Pedestrian, Cyclist]
+    
+    # ========== 后处理 ==========
+    POST_PROCESSING:
+        RECALL_THRESH_LIST: [0.3, 0.5, 0.7]
+        SCORE_THRESH: 0.05  # ✅ 已经很低了
+        OUTPUT_RAW_SCORE: False
+        
+        EVAL_METRIC: kitti
+        
+        # 🔥 关键修改：NMS配置
+        NMS_CONFIG:
+            # 🔥 修改1：启用多类别NMS（最重要！）
+            MULTI_CLASSES_NMS: False
+            SCORE_THRESH: 0.001  ✅ （超低阈值）
+            NMS_THRESH: 0.3 
+            NMS_PRE_MAXSIZE: 4096       # 单个值
+            NMS_POST_MAXSIZE: 500 
+            NMS_TYPE: nms_gpu
+            # # 🔥 修改2：为不同类别设置不同的NMS阈值
+            # # [Car, Pedestrian, Cyclist]
+            # NMS_THRESH: [0.01, 0.1, 0.1]  # Car严格，小目标宽松
+            # NMS_PRE_MAXSIZE: [4096, 4096, 4096]
+            # NMS_POST_MAXSIZE: [500, 500, 500]
+
+# ========== 优化器配置 ==========
+OPTIMIZATION:
+    BATCH_SIZE_PER_GPU: 2  # 🔥 设为1
+    NUM_EPOCHS: 80
+    
+    OPTIMIZER: adam_onecycle
+    LR: 0.001  # 🔥 batch size减半，学习率也减半
+    LR_WARMUP: True
+    WARMUP_EPOCH: 1
+    WEIGHT_DECAY: 0.01
+    MOMENTUM: 0.9
+    
+    MOMS: [0.95, 0.85]
+    PCT_START: 0.4
+    DIV_FACTOR: 10
+    DECAY_STEP_LIST: [35, 45]
+    LR_DECAY: 0.1
+    LR_CLIP: 0.0000001
+    
+    LR_WARMUP: False
+    WARMUP_EPOCH: 1
+    
+    GRAD_NORM_CLIP: 10
